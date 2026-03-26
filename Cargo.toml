@@ -10,11 +10,13 @@ readme = "README.md"
 
 [features]
 use-cmudict = ["cmudict-fast"]
+use-misaki = ["voice-g2p"]
 
 [dependencies]
 bincode = "2.0"
 chinese-number = { version = "0.7.8",default-features = false,features = ["number-to-chinese", "chinese-to-number"] }
 cmudict-fast = { version = "0.8.0", optional = true }
+voice-g2p = { version = "0.2", optional = true }
 futures = "0.3.31"
 jieba-rs = "0.8.1"
 log = "0.4.29"

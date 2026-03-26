@@ -18,11 +18,13 @@ pub enum G2PError {
     #[cfg(feature = "use-cmudict")]
     CmudictError(CmudictError),
     EnptyData,
-    #[cfg(not(feature = "use-cmudict"))]
+    #[cfg(feature = "use-misaki")]
+    Misaki(String),
+    #[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
     Nul(std::ffi::NulError),
     Pinyin(PinyinError),
     Regex(RegexError),
-    #[cfg(not(feature = "use-cmudict"))]
+    #[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
     Utf8(std::str::Utf8Error),
 }
 
@@ -33,11 +35,13 @@ impl Display for G2PError {
             #[cfg(feature = "use-cmudict")]
             Self::CmudictError(e) => Display::fmt(e, f),
             Self::EnptyData => Display::fmt("EmptyData", f),
-            #[cfg(not(feature = "use-cmudict"))]
+            #[cfg(feature = "use-misaki")]
+            Self::Misaki(e) => Display::fmt(e, f),
+            #[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
             Self::Nul(e) => Display::fmt(e, f),
             Self::Pinyin(e) => Display::fmt(e, f),
             Self::Regex(e) => Display::fmt(e, f),
-            #[cfg(not(feature = "use-cmudict"))]
+            #[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
             Self::Utf8(e) => Display::fmt(e, f),
         }
     }
@@ -64,14 +68,21 @@ impl From<CmudictError> for G2PError {
     }
 }
 
-#[cfg(not(feature = "use-cmudict"))]
+#[cfg(feature = "use-misaki")]
+impl From<voice_g2p::G2pError> for G2PError {
+    fn from(value: voice_g2p::G2pError) -> Self {
+        Self::Misaki(value.to_string())
+    }
+}
+
+#[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
 impl From<std::ffi::NulError> for G2PError {
     fn from(value: std::ffi::NulError) -> Self {
         Self::Nul(value)
     }
 }
 
-#[cfg(not(feature = "use-cmudict"))]
+#[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
 impl From<std::str::Utf8Error> for G2PError {
     fn from(value: std::str::Utf8Error) -> Self {
         Self::Utf8(value)
@@ -89,6 +100,13 @@ fn word2ipa_zh(word: &str) -> Result<String, G2PError> {
         result.push_str(&i?);
     }
     Ok(result)
+}
+
+/// Convert English text to Kokoro phonemes using the misaki/voice-g2p pipeline.
+/// 183k dictionary entries + POS tagging + morphological decomposition + espeak-ng fallback.
+#[cfg(feature = "use-misaki")]
+fn english_g2p(text: &str) -> Result<String, G2PError> {
+    Ok(voice_g2p::english_to_phonemes(text)?)
 }
 
 #[cfg(feature = "use-cmudict")]
@@ -125,7 +143,7 @@ fn word2ipa_en(word: &str) -> Result<String, G2PError> {
     Ok(result)
 }
 
-#[cfg(not(feature = "use-cmudict"))]
+#[cfg(not(any(feature = "use-cmudict", feature = "use-misaki")))]
 fn word2ipa_en(word: &str) -> Result<String, G2PError> {
     use super::letters_to_ipa;
     use std::{
@@ -213,6 +231,7 @@ pub fn g2p(text: &str, use_v11: bool) -> Result<String, G2PError> {
     let sentence_pattern = Regex::new(
         r#"([\u4E00-\u9FFF]+)|([，。：·？、！《》（）【】〖〗〔〕“”‘’〈〉…—　]+)|([\u0000-\u00FF]+)+"#,
     )?;
+    #[cfg(not(feature = "use-misaki"))]
     let en_word_pattern = Regex::new("\\w+|\\W+")?;
     let jieba = jieba_rs::Jieba::new();
     let mut result = String::new();
@@ -240,25 +259,36 @@ pub fn g2p(text: &str, use_v11: bool) -> Result<String, G2PError> {
                 result.push(' ');
             }
             (_, _, Some(text)) => {
-                for i in en_word_pattern.captures_iter(text.as_str()) {
-                    let c = (i[0]).chars().next().unwrap_or_default();
-                    if c == '\''
-                        || c == '_'
-                        || c == '-'
-                        || c.is_ascii_lowercase()
-                        || c.is_ascii_uppercase()
-                    {
-                        let i = &i[0];
-                        if result.trim_end().ends_with(['.', ',', '!', '?'])
-                            && !result.ends_with(' ')
+                #[cfg(feature = "use-misaki")]
+                {
+                    let phonemes = english_g2p(text.as_str())?;
+                    if !result.is_empty() && !result.ends_with(' ') {
+                        result.push(' ');
+                    }
+                    result.push_str(&phonemes);
+                }
+                #[cfg(not(feature = "use-misaki"))]
+                {
+                    for i in en_word_pattern.captures_iter(text.as_str()) {
+                        let c = (i[0]).chars().next().unwrap_or_default();
+                        if c == '\''
+                            || c == '_'
+                            || c == '-'
+                            || c.is_ascii_lowercase()
+                            || c.is_ascii_uppercase()
                         {
-                            result.push(' ');
+                            let i = &i[0];
+                            if result.trim_end().ends_with(['.', ',', '!', '?'])
+                                && !result.ends_with(' ')
+                            {
+                                result.push(' ');
+                            }
+                            result.push_str(&word2ipa_en(i)?);
+                        } else if c == ' ' && result.ends_with(' ') {
+                            result.push_str((i[0]).trim_start());
+                        } else {
+                            result.push_str(&i[0]);
                         }
-                        result.push_str(&word2ipa_en(i)?);
-                    } else if c == ' ' && result.ends_with(' ') {
-                        result.push_str((i[0]).trim_start());
-                    } else {
-                        result.push_str(&i[0]);
                     }
                 }
             }
